@@ -1,0 +1,1 @@
+"""HTTP API layer exposing NexaCRM AI resources as read-only endpoints."""
