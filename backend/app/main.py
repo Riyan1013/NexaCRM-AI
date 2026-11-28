@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.schemas.health import HealthResponse, RootResponse
+from app.database.session import create_engine, create_session_factory, get_db
+from app.schemas.health import HealthResponse, ReadinessResponse, RootResponse
 
 APP_VERSION = "0.1.0"
 API_DESCRIPTION = (
     "AI-powered Customer Relationship Management and Intelligence Platform. "
-    "This backend currently exposes application metadata and health checks; "
-    "database, WooCommerce, and Gemini integrations are not enabled yet."
+    "This backend currently exposes application metadata, health checks, and "
+    "database readiness; WooCommerce and Gemini integrations are not enabled yet."
 )
 TAGS_METADATA = [
     {
@@ -20,6 +28,8 @@ TAGS_METADATA = [
         "description": "Application metadata and operational health checks.",
     }
 ]
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -30,12 +40,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """
     resolved_settings = settings or get_settings()
 
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        """Initialize and dispose database resources for the app lifecycle."""
+        engine = create_engine(resolved_settings)
+        application.state.db_engine = engine
+        application.state.db_session_factory = create_session_factory(engine)
+        try:
+            yield
+        finally:
+            await engine.dispose()
+            application.state.db_engine = None
+            application.state.db_session_factory = None
+
     application = FastAPI(
         title=resolved_settings.app_name,
         version=APP_VERSION,
         description=API_DESCRIPTION,
         debug=resolved_settings.debug,
         openapi_tags=TAGS_METADATA,
+        lifespan=lifespan,
     )
 
     if resolved_settings.cors_origins:
@@ -77,6 +101,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def health_check() -> HealthResponse:
         return HealthResponse(
             status="ok",
+            service=resolved_settings.app_name,
+            version=APP_VERSION,
+            environment=resolved_settings.app_env,
+        )
+
+    @application.get(
+        "/health/ready",
+        response_model=ReadinessResponse,
+        responses={503: {"model": ReadinessResponse}},
+        tags=["meta"],
+        summary="Readiness check",
+        description=(
+            "Execute a lightweight database query. Returns 200 when the database "
+            "is available and 503 when it is unavailable. Internal database "
+            "errors are not exposed in the response."
+        ),
+    )
+    async def readiness_check(
+        db: AsyncSession = Depends(get_db),
+    ) -> ReadinessResponse | JSONResponse:
+        try:
+            await db.execute(text("SELECT 1"))
+        except Exception:
+            # Broad by design: a readiness probe must never leak driver details.
+            # Do not log the exception: it can include connection metadata.
+            logger.warning("Database readiness check failed")
+            return JSONResponse(
+                status_code=503,
+                content=ReadinessResponse(
+                    status="unavailable",
+                    service=resolved_settings.app_name,
+                    version=APP_VERSION,
+                    environment=resolved_settings.app_env,
+                ).model_dump(),
+            )
+
+        return ReadinessResponse(
+            status="ready",
             service=resolved_settings.app_name,
             version=APP_VERSION,
             environment=resolved_settings.app_env,

@@ -27,3 +27,14 @@ class HealthResponse(BaseModel):
     service: str = Field(description="Application display name.")
     version: str = Field(description="Application version.")
     environment: str = Field(description="Active application environment.")
+
+
+class ReadinessResponse(BaseModel):
+    """Readiness response indicating whether the database is available."""
+
+    status: Literal["ready", "unavailable"] = Field(
+        description="Current database readiness status.",
+    )
+    service: str = Field(description="Application display name.")
+    version: str = Field(description="Application version.")
+    environment: str = Field(description="Active application environment.")

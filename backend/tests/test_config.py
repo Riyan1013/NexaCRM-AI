@@ -66,6 +66,21 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Settings(_env_file=None, api_v1_prefix="api/v1")
 
+    def test_blank_optional_values_become_none(self) -> None:
+        environment = {
+            "GEMINI_API_KEY": "",
+            "WOOCOMMERCE_STORE_URL": "   ",
+            "WOOCOMMERCE_CONSUMER_KEY": "",
+            "WOOCOMMERCE_CONSUMER_SECRET": "",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            settings = Settings(_env_file=None)
+
+        self.assertIsNone(settings.gemini_api_key)
+        self.assertIsNone(settings.woocommerce_store_url)
+        self.assertIsNone(settings.woocommerce_consumer_key)
+        self.assertIsNone(settings.woocommerce_consumer_secret)
+
     def test_secrets_are_masked(self) -> None:
         environment = {"GEMINI_API_KEY": "test-only-placeholder"}
         with patch.dict(os.environ, environment, clear=True):

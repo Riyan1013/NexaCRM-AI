@@ -13,7 +13,7 @@ NexaCRM AI is a standalone CRM that will synchronize customer, product, and orde
 | Database | Supabase PostgreSQL |
 | E-commerce integration | WooCommerce REST API v3 |
 | AI service | Google Gemini API |
-| Backend testing | Pytest (agreed; not installed yet) |
+| Backend testing | Pytest |
 
 The frontend communicates only with the FastAPI backend. The backend owns database access, WooCommerce credentials, analytics calculations, and Gemini requests. The browser must never receive WooCommerce or Gemini secrets.
 
@@ -25,14 +25,16 @@ The frontend communicates only with the FastAPI backend. The backend owns databa
 - Backend configuration through Pydantic Settings v2.
 - FastAPI application factory with application metadata.
 - CORS middleware driven by configuration.
-- `GET /` and `GET /health` endpoints.
-- Initial isolated tests for configuration, metadata, health, and CORS behavior.
+- Asynchronous SQLAlchemy engine and session factory using Psycopg 3.
+- FastAPI lifespan initialization and disposal of database resources.
+- `GET /`, `GET /health`, and `GET /health/ready` endpoints.
+- Isolated tests for configuration, metadata, health, CORS, database configuration, lifespan cleanup, and mocked readiness behavior.
 - Supabase schema deployed and verified separately; `backend/database-schema.sql` remains the executable reference.
 - Planning, architecture, and database-design documentation in `docs/`.
 
 **Not implemented yet**
 
-- Database sessions, SQLAlchemy models, and repository layer.
+- SQLAlchemy ORM models and repository layer.
 - Customer, order, product, analytics, sync, insight, or communication endpoints.
 - WooCommerce synchronization.
 - Google Gemini integration.
@@ -40,7 +42,7 @@ The frontend communicates only with the FastAPI backend. The backend owns databa
 - Next.js frontend.
 - Deployment configuration.
 
-The backend currently has **no database connection requirement**. It does not create tables, run migrations, or initialize the Supabase schema.
+The backend initializes an asynchronous database engine at startup and exposes a readiness check. It does not create tables, run migrations, or initialize the Supabase schema. The basic `/health` endpoint remains independent of database connectivity.
 
 ## Project structure
 
@@ -51,7 +53,8 @@ NexaCRM-AI/
 │   │   ├── api/                    # Reserved for versioned routers
 │   │   ├── core/
 │   │   │   └── config.py
-│   │   ├── database/               # Reserved for sessions and repositories
+│   │   ├── database/
+│   │   │   └── session.py          # Async engine, session factory, get_db
 │   │   ├── schemas/
 │   │   │   └── health.py
 │   │   ├── services/               # Reserved for business services
@@ -59,7 +62,9 @@ NexaCRM-AI/
 │   │   └── main.py
 │   ├── tests/
 │   │   ├── test_app.py
-│   │   └── test_config.py
+│   │   ├── test_config.py
+│   │   ├── test_database.py
+│   │   └── test_readiness.py
 │   ├── .env.example
 │   ├── database-schema.sql
 │   └── requirements.txt
@@ -107,23 +112,26 @@ Endpoints:
 |---|---|---|
 | GET | `/` | Application metadata and links |
 | GET | `/health` | Health check; no database dependency |
+| GET | `/health/ready` | Database readiness check; returns 200 or 503 |
 | GET | `/docs` | Interactive OpenAPI documentation |
 | GET | `/openapi.json` | OpenAPI schema |
 
 ## Run tests
 
-The current tests use the Python standard library `unittest` so they can run without installing additional packages:
+The tests are compatible with both the standard-library `unittest` runner and Pytest. Readiness tests use mocked sessions and do not require Supabase connectivity.
+
+Run with Pytest:
+
+```powershell
+Set-Location R:\WORK\NexaCRM-AI\backend
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Run with `unittest`:
 
 ```powershell
 Set-Location R:\WORK\NexaCRM-AI\backend
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-`pytest` is part of the agreed testing stack but is not currently installed in `backend/.venv`. The tests are structured so they can also be collected by Pytest once that dependency is approved and installed:
-
-```powershell
-Set-Location R:\WORK\NexaCRM-AI\backend
-.\.venv\Scripts\python.exe -m pytest
 ```
 
 ## Configuration
@@ -137,13 +145,18 @@ Settings are loaded from environment variables and, when present, `backend/.env`
 | `DEBUG` | FastAPI debug mode | `true` |
 | `API_V1_PREFIX` | Prefix reserved for versioned API routes | `/api/v1` |
 | `CORS_ORIGINS` | Comma-separated origins or a JSON array | `http://localhost:3000` |
-| `DATABASE_URL` | Future PostgreSQL connection URL | Local placeholder |
+| `DATABASE_URL` | PostgreSQL connection URL | Local placeholder |
+| `DB_POOL_SIZE` | Base SQLAlchemy pool size | `5` |
+| `DB_MAX_OVERFLOW` | Additional pooled connections | `5` |
+| `DB_POOL_TIMEOUT` | Pool checkout timeout in seconds | `30` |
+| `DB_POOL_RECYCLE` | Recycle pooled connections after seconds | `1800` |
+| `DB_CONNECT_TIMEOUT` | Database connection timeout in seconds | `10` |
 | `GEMINI_API_KEY` | Future Gemini API key | Empty |
 | `WOOCOMMERCE_STORE_URL` | Future WooCommerce store URL | Empty |
 | `WOOCOMMERCE_CONSUMER_KEY` | Future WooCommerce consumer key | Empty |
 | `WOOCOMMERCE_CONSUMER_SECRET` | Future WooCommerce consumer secret | Empty |
 
-Secrets are represented with Pydantic `SecretStr` and are not included in normal string representations.
+Secrets are represented with Pydantic `SecretStr` and are not included in normal string representations. Bare `postgresql://` and `postgres://` database URLs are upgraded to the `postgresql+psycopg://` async driver at engine creation.
 
 ## Documentation
 
@@ -162,7 +175,7 @@ Secrets are represented with Pydantic `SecretStr` and are not included in normal
 
 ## Next increments
 
-1. Database session and repository layer.
+1. SQLAlchemy ORM models and repository layer.
 2. Read-only customer, order, product, and analytics endpoints.
 3. Authentication and reviewer identity.
 4. Guest-link review workflow.

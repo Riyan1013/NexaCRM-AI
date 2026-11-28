@@ -45,11 +45,34 @@ class Settings(BaseSettings):
 
     database_url: str = DEFAULT_DATABASE_URL
 
+    # Conservative connection-pool defaults for Supabase and Render.
+    db_pool_size: int = Field(default=5, ge=1, le=20)
+    db_max_overflow: int = Field(default=5, ge=0, le=20)
+    db_pool_timeout: float = Field(default=30.0, ge=1.0, le=120.0)
+    db_pool_recycle: int = Field(default=1800, ge=60)
+    db_connect_timeout: int = Field(default=10, ge=1, le=60)
+
     # Secrets use SecretStr so accidental logging does not reveal their values.
     gemini_api_key: SecretStr | None = None
     woocommerce_store_url: HttpUrl | None = None
     woocommerce_consumer_key: SecretStr | None = None
     woocommerce_consumer_secret: SecretStr | None = None
+
+    @field_validator(
+        "gemini_api_key",
+        "woocommerce_consumer_key",
+        "woocommerce_consumer_secret",
+        "woocommerce_store_url",
+        mode="before",
+    )
+    @classmethod
+    def normalize_blank_optional_values(cls, value: object) -> object:
+        """Treat blank optional environment values as unset."""
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("api_v1_prefix")
     @classmethod
