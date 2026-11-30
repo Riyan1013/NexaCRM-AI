@@ -18,6 +18,7 @@ from app.api.v1 import (
     orders_router,
     products_router,
     sync_logs_router,
+    sync_router,
 )
 from app.core.config import Settings, get_settings
 from app.database.session import create_engine, create_session_factory, get_db
@@ -27,8 +28,9 @@ APP_VERSION = "0.1.0"
 API_DESCRIPTION = (
     "AI-powered Customer Relationship Management and Intelligence Platform. "
     "This backend currently exposes application metadata, health checks, "
-    "database readiness, and read-only CRM data endpoints; the WooCommerce "
-    "synchronization service and Gemini integrations are not enabled yet."
+    "database readiness, read-only CRM data endpoints, and WooCommerce "
+    "synchronization endpoints protected by a temporary API key; the Gemini "
+    "integrations are not enabled yet."
 )
 TAGS_METADATA = [
     {
@@ -60,6 +62,13 @@ TAGS_METADATA = [
         ),
     },
     {
+        "name": "Sync",
+        "description": (
+            "Run WooCommerce synchronization (products, customers, orders) on "
+            "demand. Requires the temporary X-Sync-API-Key header."
+        ),
+    },
+    {
         "name": "Sync Logs",
         "description": (
             "Read-only WooCommerce synchronization run history."
@@ -74,6 +83,7 @@ API_V1_ROUTERS: tuple[APIRouter, ...] = (
     orders_router,
     products_router,
     analytics_router,
+    sync_router,
     sync_logs_router,
 )
 
@@ -109,6 +119,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_tags=TAGS_METADATA,
         lifespan=lifespan,
     )
+
+    # Expose the resolved settings to dependencies that need them per request
+    # (the sync API-key check and WooCommerce client). Set at construction, not
+    # in the lifespan, so it is also available when the lifespan does not run.
+    application.state.settings = resolved_settings
 
     if resolved_settings.cors_origins:
         application.add_middleware(

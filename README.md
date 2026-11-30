@@ -1,185 +1,271 @@
 # NexaCRM AI
 
-AI-powered Customer Relationship Management and Intelligence Platform.
+**Beyond Customer Management. Towards Customer Intelligence.**
 
-NexaCRM AI is a standalone CRM that will synchronize customer, product, and order data from WooCommerce, calculate deterministic customer analytics, and use Google Gemini to interpret those analytics and draft customer communications for human review.
+NexaCRM AI is a demo-mode customer relationship management platform that
+brings WooCommerce customer, product, and order data into one place. It
+provides CRM views, sales analytics, synchronization history, and a
+dashboard backed by a FastAPI API and Supabase/PostgreSQL.
 
-## Agreed architecture
+> **Project status:** Core CRM views, read-only data APIs, analytics,
+> and WooCommerce synchronization are implemented. Gemini-powered
+> intelligence and advanced customer segmentation are planned and are
+> not represented as completed features.
 
-| Layer | Technology |
-|---|---|
-| Frontend | Next.js, TypeScript, Tailwind CSS |
-| Backend | Python 3.13, FastAPI |
-| Database | Supabase PostgreSQL |
-| E-commerce integration | WooCommerce REST API v3 |
-| AI service | Google Gemini API |
-| Backend testing | Pytest |
+## Highlights
 
-The frontend communicates only with the FastAPI backend. The backend owns database access, WooCommerce credentials, analytics calculations, and Gemini requests. The browser must never receive WooCommerce or Gemini secrets.
+-   Dashboard with sales and customer metrics, charts, and recent
+    orders.
+-   Customer, order, and product browsing.
+-   Analytics based on synchronized database records.
+-   On-demand WooCommerce synchronization for products, customers, and
+    orders.
+-   Synchronization history and status visibility.
+-   Server-side Next.js proxy for backend API and protected sync
+    requests.
+-   AI Intelligence area presented as a coming-soon capability.
 
-## Current implementation status
+## Architecture
 
-**Implemented**
+  -----------------------------------------------------------------------
+  Layer                   Technology              Responsibility
+  ----------------------- ----------------------- -----------------------
+  Frontend                Next.js 16, React,      CRM interface and
+                          TypeScript, Tailwind    same-origin API proxy
+                          CSS
 
-- Repository hygiene: root `.gitignore`.
-- Backend configuration through Pydantic Settings v2.
-- FastAPI application factory with application metadata.
-- CORS middleware driven by configuration.
-- Asynchronous SQLAlchemy engine and session factory using Psycopg 3.
-- FastAPI lifespan initialization and disposal of database resources.
-- `GET /`, `GET /health`, and `GET /health/ready` endpoints.
-- Isolated tests for configuration, metadata, health, CORS, database configuration, lifespan cleanup, and mocked readiness behavior.
-- Supabase schema deployed and verified separately; `backend/database-schema.sql` remains the executable reference.
-- Planning, architecture, and database-design documentation in `docs/`.
+  Backend                 Python 3.13, FastAPI    API routes, WooCommerce
+                                                  integration, data
+                                                  access
 
-**Not implemented yet**
+  Database                Supabase PostgreSQL     Persisted CRM and
+                                                  synchronized commerce
+                                                  data
 
-- SQLAlchemy ORM models and repository layer.
-- Customer, order, product, analytics, sync, insight, or communication endpoints.
-- WooCommerce synchronization.
-- Google Gemini integration.
-- Authentication and authorization.
-- Next.js frontend.
-- Deployment configuration.
+  ORM / database access   SQLAlchemy async,       Backend database
+                          Psycopg 3               connectivity
 
-The backend initializes an asynchronous database engine at startup and exposes a readiness check. It does not create tables, run migrations, or initialize the Supabase schema. The basic `/health` endpoint remains independent of database connectivity.
+  Data source             WooCommerce REST API v3 Product, customer, and
+                                                  order synchronization
 
-## Project structure
+  Frontend data fetching  TanStack Query, Axios   API requests and
+                                                  server-state caching
 
-```text
+  Testing                 Pytest                  Backend tests
+  -----------------------------------------------------------------------
+
+The browser communicates with the Next.js application. Next.js proxies
+`/api/v1/*` and `/health/*` to FastAPI using `BACKEND_URL`. Sync
+requests use a server-only `NEXACRM_SYNC_API_KEY`; do not expose it
+through a `NEXT_PUBLIC_` variable.
+
+## Repository layout
+
+``` text
 NexaCRM-AI/
 ├── backend/
 │   ├── app/
-│   │   ├── api/                    # Reserved for versioned routers
-│   │   ├── core/
-│   │   │   └── config.py
-│   │   ├── database/
-│   │   │   └── session.py          # Async engine, session factory, get_db
-│   │   ├── schemas/
-│   │   │   └── health.py
-│   │   ├── services/               # Reserved for business services
-│   │   ├── __init__.py
-│   │   └── main.py
+│   │   ├── api/v1/             # CRM, analytics, sync, and sync-log routes
+│   │   ├── core/               # Configuration
+│   │   ├── database/           # Database models and session management
+│   │   ├── integrations/       # External integrations
+│   │   ├── repositories/       # Data access
+│   │   ├── schemas/            # API schemas
+│   │   └── services/           # WooCommerce sync and supporting services
 │   ├── tests/
-│   │   ├── test_app.py
-│   │   ├── test_config.py
-│   │   ├── test_database.py
-│   │   └── test_readiness.py
-│   ├── .env.example
 │   ├── database-schema.sql
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── .env.example
+├── frontend/
+│   ├── src/
+│   │   ├── app/                # Routes and Next.js API proxy
+│   │   ├── components/
+│   │   ├── features/           # Dashboard and CRM screens
+│   │   └── lib/                # API client, hooks, and utilities
+│   ├── package.json
+│   └── .env.example
 ├── docs/
-│   ├── 01-implementation-plan.md
-│   ├── 02-system-architecture.md
-│   ├── 03-database-design.md
-│   └── diagrams/
-├── frontend/                 # Reserved for the Next.js application
+│   ├── video/                  # Planning and result demonstration videos
+│   └── ...                     # Architecture and implementation documents
+├── AGENT.md
+├── README.md
 └── .gitignore
 ```
 
-## Backend setup
+## Features and implementation status
 
-Prerequisites:
+### Implemented
 
-- Python 3.13.2
-- The existing virtual environment at `backend/.venv`
+-   Dashboard and CRM interface for customers, orders, and products.
+-   Read-only customer, order, and product API routes.
+-   Analytics API and dashboard metrics.
+-   WooCommerce product, customer, and order synchronization.
+-   Sync API protected by a server-side API key.
+-   Sync-log history.
+-   Database schema and asynchronous database access.
+-   Frontend server-side API proxy and query hooks.
 
-From PowerShell:
+### Planned / not yet implemented
 
-```powershell
-Set-Location R:\WORK\NexaCRM-AI\backend
+-   Google Gemini integration and AI-generated customer insights.
+-   RFM customer segmentation.
+-   Natural-language business analyst.
+-   Personalized communication drafting.
+-   Authentication and authorization.
+-   Production deployment and operational hardening.
+
+The AI Intelligence screen is a labelled coming-soon area. Do not
+interpret it as evidence that Gemini-powered features are already
+active.
+
+## Prerequisites
+
+-   Python 3.13
+-   Node.js and npm
+-   A Supabase PostgreSQL database
+-   A WooCommerce store with REST API access for synchronization
+
+## Local setup
+
+### 1. Backend
+
+Open PowerShell:
+
+``` powershell
+cd R:\WORK\NexaCRM-AI\backend
+
+# Create and activate a virtual environment if one does not already exist.
+py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
 
-Create a local environment file only when needed:
+# Install backend dependencies.
+python -m pip install -r requirements.txt
 
-```powershell
+# Create your local environment file.
 Copy-Item .env.example .env
 ```
 
-Then edit `.env` with local values. Do not commit `.env` or real credentials. The application runs with development defaults even when `.env` is absent.
+Edit `backend/.env` with your own database and WooCommerce
+configuration. Configure the sync API key as required by the backend
+settings. Never commit this file.
 
-## Run the backend
+Start the API using the project's configured Uvicorn entry point:
 
-```powershell
-Set-Location R:\WORK\NexaCRM-AI\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+``` powershell
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Endpoints:
+On Windows, if the async Psycopg driver reports an event-loop
+compatibility error, use the Selector event-loop launcher/workaround
+documented in `AGENT.md` rather than changing database code blindly.
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/` | Application metadata and links |
-| GET | `/health` | Health check; no database dependency |
-| GET | `/health/ready` | Database readiness check; returns 200 or 503 |
-| GET | `/docs` | Interactive OpenAPI documentation |
-| GET | `/openapi.json` | OpenAPI schema |
+FastAPI interactive documentation is available at
+`http://localhost:8000/docs` when the server is running.
 
-## Run tests
+### 2. Frontend
 
-The tests are compatible with both the standard-library `unittest` runner and Pytest. Readiness tests use mocked sessions and do not require Supabase connectivity.
+In a second PowerShell window:
 
-Run with Pytest:
+``` powershell
+cd R:\WORK\NexaCRM-AI\frontend
 
-```powershell
-Set-Location R:\WORK\NexaCRM-AI\backend
-.\.venv\Scripts\python.exe -m pytest -q
+npm ci
+Copy-Item .env.example .env.local
 ```
 
-Run with `unittest`:
+Edit `frontend/.env.local`:
 
-```powershell
-Set-Location R:\WORK\NexaCRM-AI\backend
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+-   Set `BACKEND_URL=http://localhost:8000`.
+-   Set `NEXACRM_SYNC_API_KEY` to the same local value configured for
+    the backend sync endpoint.
+-   Keep the sync key server-only. Do not prefix it with `NEXT_PUBLIC_`.
+
+Start Next.js:
+
+``` powershell
+npm run dev
 ```
 
-## Configuration
+Open `http://localhost:3000`.
 
-Settings are loaded from environment variables and, when present, `backend/.env`.
+### 3. Database
 
-| Variable | Purpose | Development default |
-|---|---|---|
-| `APP_NAME` | Application display name | `NexaCRM AI` |
-| `APP_ENV` | `development`, `testing`, `staging`, or `production` | `development` |
-| `DEBUG` | FastAPI debug mode | `true` |
-| `API_V1_PREFIX` | Prefix reserved for versioned API routes | `/api/v1` |
-| `CORS_ORIGINS` | Comma-separated origins or a JSON array | `http://localhost:3000` |
-| `DATABASE_URL` | PostgreSQL connection URL | Local placeholder |
-| `DB_POOL_SIZE` | Base SQLAlchemy pool size | `5` |
-| `DB_MAX_OVERFLOW` | Additional pooled connections | `5` |
-| `DB_POOL_TIMEOUT` | Pool checkout timeout in seconds | `30` |
-| `DB_POOL_RECYCLE` | Recycle pooled connections after seconds | `1800` |
-| `DB_CONNECT_TIMEOUT` | Database connection timeout in seconds | `10` |
-| `GEMINI_API_KEY` | Future Gemini API key | Empty |
-| `WOOCOMMERCE_STORE_URL` | Future WooCommerce store URL | Empty |
-| `WOOCOMMERCE_CONSUMER_KEY` | Future WooCommerce consumer key | Empty |
-| `WOOCOMMERCE_CONSUMER_SECRET` | Future WooCommerce consumer secret | Empty |
+Use the SQL reference at `backend/database-schema.sql` to provision the
+database schema in your Supabase PostgreSQL project. Configure the
+backend database connection using the local environment file. Do not put
+database credentials or service-role keys in frontend-exposed variables.
 
-Secrets are represented with Pydantic `SecretStr` and are not included in normal string representations. Bare `postgresql://` and `postgres://` database URLs are upgraded to the `postgresql+psycopg://` async driver at engine creation.
+## Useful commands
 
-## Documentation
+### Frontend
 
-- [Implementation plan](docs/01-implementation-plan.md)
-- [System architecture](docs/02-system-architecture.md)
-- [Database design](docs/03-database-design.md)
-- [Executable schema](backend/database-schema.sql)
+``` powershell
+npm run dev
+npm run build
+npm run lint
+```
+
+### Backend
+
+``` powershell
+python -m pytest -q
+```
+
+Run backend commands from the `backend/` directory with its virtual
+environment activated.
+
+## API overview
+
+The API v1 router modules include:
+
+  Resource    Module           Purpose
+  ----------- ---------------- -------------------------------------
+  Customers   `customers.py`   Read customer records
+  Orders      `orders.py`      Read orders and related order data
+  Products    `products.py`    Read product records
+  Analytics   `analytics.py`   Sales and customer metrics
+  Sync        `sync.py`        Trigger WooCommerce synchronization
+  Sync logs   `sync_logs.py`   Read synchronization history
+
+Operational endpoints:
+
+  Method   Path              Purpose
+  -------- ----------------- -----------------------------------
+  GET      `/`               Application metadata
+  GET      `/health`         Basic health check
+  GET      `/health/ready`   Database readiness check
+  GET      `/docs`           Interactive OpenAPI documentation
+
+The API v1 prefix is configurable and defaults to `/api/v1`. Sync
+endpoints require the configured `X-Sync-API-Key` header.
+
+## Demo videos and project materials
+
+-   Planning presentation video:
+    [`NexaCRM AI planinng .mp4`](docs/video/NexaCRM%20AI%20planinng%20.mp4)
+-   Result demonstration video:
+    [`NexaCRM AI — Result Video .mp4`](docs/video/NexaCRM%20AI%20%E2%80%94%20Result%20Video%20.mp4)
+-   Planning presentation:
+    [`NexaCRM_AI_Planning_Presentation.pptx`](docs/NexaCRM_AI_Planning_Presentation.pptx)
+-   Backend implementation plan:
+    [`NexaCRM-AI-Backend-Implementation-Plan.md`](docs/NexaCRM-AI-Backend-Implementation-Plan.md)
 
 ## Security notes
 
-- Never commit `.env` files or real credentials.
-- Keep WooCommerce and Gemini credentials on the backend.
-- Do not expose the Supabase database password or service-role key to the frontend.
-- Do not send raw customer personally identifiable information to Gemini.
-- AI-generated communications require human review before sending.
+-   Never commit `.env`, `.env.local`, API keys, database passwords, or
+    WooCommerce credentials.
+-   Keep WooCommerce and sync credentials on the backend/server side.
+-   Never expose secrets using `NEXT_PUBLIC_` variables.
+-   Use least-privilege WooCommerce REST API credentials for the demo.
+-   Treat customer data as private. Avoid sending personally
+    identifiable information to external AI services.
+-   AI-generated customer communications should require human review
+    before sending.
+-   This project currently uses controlled demo mode; authentication and
+    authorization are future work.
 
-## Next increments
+## Project context
 
-1. SQLAlchemy ORM models and repository layer.
-2. Read-only customer, order, product, and analytics endpoints.
-3. Authentication and reviewer identity.
-4. Guest-link review workflow.
-5. WooCommerce synchronization.
-6. AI insights and communication drafting.
-7. Next.js frontend.
-8. Deployment and final testing.
+NexaCRM AI was developed for the Freshers Hack-AI-thon 2026. The project
+aims to help small and medium-sized businesses turn everyday customer
+and sales data into clearer operational insights.

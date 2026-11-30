@@ -11,6 +11,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -20,6 +21,14 @@ ENV_FILE = BACKEND_DIR / ".env"
 
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000",)
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/nexacrm"
+
+# Dedicated disposable database for the local PostgreSQL integration
+# tests. The integration suite truncates tables in it, so the name is fixed
+# and must never match an application database.
+TEST_DATABASE_NAME = "nexacrm_schema_test"
+DEFAULT_TEST_DATABASE_URL = (
+    "postgresql+psycopg://postgres:postgres@localhost:5432/nexacrm_schema_test"
+)
 
 
 class Settings(BaseSettings):
@@ -52,17 +61,28 @@ class Settings(BaseSettings):
     db_pool_recycle: int = Field(default=1800, ge=60)
     db_connect_timeout: int = Field(default=10, ge=1, le=60)
 
+    # Dedicated URL for the local PostgreSQL integration tests. It is fully
+    # independent of ``database_url``: it never falls back to the application
+    # URL from ``backend/.env`` or the process environment, and it must point
+    # exclusively at the disposable ``nexacrm_schema_test`` database.
+    # Override with ``TEST_DATABASE_URL`` only when local credentials, host,
+    # or port differ; the database name itself is validated below.
+    test_database_url: str = DEFAULT_TEST_DATABASE_URL
+
     # Secrets use SecretStr so accidental logging does not reveal their values.
     gemini_api_key: SecretStr | None = None
     woocommerce_store_url: HttpUrl | None = None
     woocommerce_consumer_key: SecretStr | None = None
     woocommerce_consumer_secret: SecretStr | None = None
+    # When unset or blank, sync endpoints deny every request.
+    nexacrm_sync_api_key: SecretStr | None = None
 
     @field_validator(
         "gemini_api_key",
         "woocommerce_consumer_key",
         "woocommerce_consumer_secret",
         "woocommerce_store_url",
+        "nexacrm_sync_api_key",
         mode="before",
     )
     @classmethod
@@ -82,6 +102,19 @@ class Settings(BaseSettings):
         if not normalized.startswith("/"):
             raise ValueError("API_V1_PREFIX must start with '/'")
         return normalized.rstrip("/") or "/"
+
+    @field_validator("test_database_url")
+    @classmethod
+    def validate_test_database_url(cls, value: str) -> str:
+        """The integration-test URL must point at the disposable test DB."""
+        database = urlparse(value).path.lstrip("/")
+        if database != TEST_DATABASE_NAME:
+            raise ValueError(
+                "TEST_DATABASE_URL must point at the dedicated local "
+                f"integration-test database {TEST_DATABASE_NAME!r}, not "
+                f"{database or 'an unnamed database'!r}"
+            )
+        return value
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -131,3 +164,18 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Return the cached application settings instance."""
     return Settings()
+
+
+def get_test_settings() -> Settings:
+    """Return settings pinned to the disposable integration-test database.
+
+    Every application setting (pool sizing, timeouts, secrets) is kept, but
+    ``database_url`` is replaced with the dedicated ``test_database_url`` so
+    callers can never reach the application database or the hosted project.
+    The integration tests keep their own ``current_database()`` guard as the
+    final authority.
+    """
+    settings = get_settings()
+    return settings.model_copy(
+        update={"database_url": settings.test_database_url},
+    )

@@ -222,7 +222,7 @@ class Product(Base):
             name="ck_products_prices_non_negative",
         ),
         CheckConstraint(
-            "stock_quantity IS NULL OR stock_quantity >= 0",
+            "stock_quantity IS NULL OR stock_quantity >= -1000000",
             name="ck_products_stock_quantity",
         ),
         CheckConstraint(

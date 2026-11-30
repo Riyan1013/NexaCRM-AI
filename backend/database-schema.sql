@@ -248,8 +248,10 @@ CREATE TABLE products (
             (regular_price IS NULL OR regular_price >= 0)
             AND (price IS NULL OR price >= 0)
         ),
+    -- WooCommerce legitimately reports negative stock quantities.
+-- Preserve the original value; never clamp it to zero or NULL.
     CONSTRAINT ck_products_stock_quantity
-        CHECK (stock_quantity IS NULL OR stock_quantity >= 0),
+        CHECK (stock_quantity IS NULL OR stock_quantity >= -1000000),
     CONSTRAINT ck_products_categories_array
         CHECK (jsonb_typeof(categories) = 'array')
 );

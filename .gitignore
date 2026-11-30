@@ -80,3 +80,6 @@ Desktop.ini
 # ---------------------------------------------------------------------------
 *.log
 logs/
+
+# Local debugging artifacts
+backend/non_finite_failure.txt

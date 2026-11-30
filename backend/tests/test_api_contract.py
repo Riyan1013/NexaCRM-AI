@@ -1,10 +1,11 @@
 """Cross-cutting API contract tests for the integrated application.
 
 These tests verify properties that span all five routers: the exact set
-of registered API paths, GET-only exposure, unique operation IDs, OpenAPI
-tag documentation, pagination envelope math, Decimal JSON serialization,
-internal-field and secret exclusion, and the survival of the root and
-health endpoints after router integration.
+of registered API paths, GET-only resource and POST-only sync exposure,
+unique operation IDs, OpenAPI tag documentation, pagination envelope
+math, Decimal JSON serialization, internal-field and secret exclusion,
+and the survival of the root and health endpoints after router
+integration.
 
 All five repository classes are patched at their router import sites,
 so the full application is exercised without a database, WooCommerce,
@@ -63,6 +64,15 @@ EXPECTED_API_PATHS = {
     f"{PREFIX}/analytics/guest-link-candidates",
     f"{PREFIX}/sync-logs",
     f"{PREFIX}/sync-logs/{{sync_log_id}}",
+    f"{PREFIX}/sync/products",
+    f"{PREFIX}/sync/customers",
+    f"{PREFIX}/sync/orders",
+}
+
+SYNC_API_PATHS = {
+    f"{PREFIX}/sync/products",
+    f"{PREFIX}/sync/customers",
+    f"{PREFIX}/sync/orders",
 }
 
 META_PATHS = {"/", "/health", "/health/ready"}
@@ -414,11 +424,11 @@ class RouteSurfaceTests(ApiContractTestCase):
             if path.startswith(f"{PREFIX}/")
         }
 
-    def test_all_13_api_paths_are_registered(self) -> None:
+    def test_all_16_api_paths_are_registered(self) -> None:
         paths = self.api_paths()
 
         self.assertEqual(set(paths), EXPECTED_API_PATHS)
-        self.assertEqual(len(paths), 13)
+        self.assertEqual(len(paths), 16)
 
     def test_meta_routes_survive_integration(self) -> None:
         document = self.client.get("/openapi.json").json()
@@ -430,22 +440,30 @@ class RouteSurfaceTests(ApiContractTestCase):
         self.assertEqual(meta_paths, META_PATHS)
         self.assertEqual(len(meta_paths), 3)
 
-    def test_every_api_route_is_get_only(self) -> None:
-        for path, methods in self.api_paths().items():
+    def test_resource_routes_are_get_only_and_sync_routes_are_post_only(self) -> None:
+        paths = self.api_paths()
+
+        for path, methods in paths.items():
             with self.subTest(path=path):
-                self.assertEqual(methods, {"get"})
+                expected = {"post"} if path in SYNC_API_PATHS else {"get"}
+                self.assertEqual(methods, expected)
 
-    def test_openapi_has_no_write_operations_under_prefix(self) -> None:
-        api_operations = {
-            method
-            for methods in self.api_paths().values()
-            for method in methods
-        }
-        self.assertEqual(api_operations, {"get"})
+    def test_openapi_exposes_only_expected_http_methods(self) -> None:
+        paths = self.api_paths()
 
-    def test_api_paths_reject_post_requests(self) -> None:
-        """No write or mutation method may reach any API path."""
+        self.assertEqual(
+            {path for path, methods in paths.items() if methods == {"post"}},
+            SYNC_API_PATHS,
+        )
+        self.assertEqual(
+            {path for path, methods in paths.items() if methods == {"get"}},
+            EXPECTED_API_PATHS - SYNC_API_PATHS,
+        )
+
+    def test_read_only_api_paths_reject_post_requests(self) -> None:
         detail_id = UUID("00000000-0000-4000-8000-000000000401")
+        read_only_paths = EXPECTED_API_PATHS - SYNC_API_PATHS
+
         concrete_paths = [
             path.format(
                 customer_id=detail_id,
@@ -453,17 +471,31 @@ class RouteSurfaceTests(ApiContractTestCase):
                 product_id=detail_id,
                 sync_log_id=detail_id,
             )
-            for path in EXPECTED_API_PATHS
+            for path in read_only_paths
         ]
 
-        # All 13 paths made concrete, and every placeholder was substituted.
+        # All 13 read-only paths made concrete, and every placeholder
+        # was substituted.
         self.assertEqual(len(concrete_paths), 13)
         self.assertFalse(any("{" in path for path in concrete_paths))
+
         for path in concrete_paths:
             with self.subTest(path=path):
                 response = self.client.post(path)
-
                 self.assertEqual(response.status_code, 405)
+
+    def test_sync_paths_reject_get_requests(self) -> None:
+        for path in SYNC_API_PATHS:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 405)
+
+    def test_sync_paths_require_the_api_key_before_database_access(self) -> None:
+        for path in SYNC_API_PATHS:
+            with self.subTest(path=path):
+                response = self.client.post(path)
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(self.db_session.execute.await_count, 0)
 
     def test_api_prefix_comes_from_settings(self) -> None:
         """The prefix must not be hardcoded to /api/v1 in the app factory."""
@@ -497,8 +529,8 @@ class OpenApiContractTests(ApiContractTestCase):
         operation_ids = [op["operationId"] for op in operations]
 
         self.assertEqual(len(operation_ids), len(set(operation_ids)))
-        # 13 API operations plus 3 meta endpoints.
-        self.assertEqual(len(operation_ids), 16)
+        # 16 API operations plus 3 meta endpoints.
+        self.assertEqual(len(operation_ids), 19)
 
         api_operation_ids = [
             op["operationId"]
@@ -506,7 +538,7 @@ class OpenApiContractTests(ApiContractTestCase):
             if path.startswith(f"{PREFIX}/")
             for op in path_operations.values()
         ]
-        self.assertEqual(len(api_operation_ids), 13)
+        self.assertEqual(len(api_operation_ids), 16)
 
     def test_openapi_documents_all_resource_tags(self) -> None:
         document = self.client.get("/openapi.json").json()

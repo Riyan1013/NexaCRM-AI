@@ -1,13 +1,13 @@
-"""Read-only sync log queries."""
+"""Sync log queries and synchronization-run recording."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnExpressionArgument, func, select
+from sqlalchemy import ColumnExpressionArgument, func, insert, select
 
 from app.database.models import SyncLog
 from app.repositories.base import BaseRepository, page_to_offset
@@ -38,7 +38,11 @@ def _sync_log_conditions(
 
 
 class SyncLogRepository(BaseRepository):
-    """Read-only access to WooCommerce synchronization history."""
+    """Query and record WooCommerce synchronization history.
+
+    The HTTP layer only reads this repository. The synchronization services use
+    :meth:`record` to write the final row for a run.
+    """
 
     async def list(
         self,
@@ -74,3 +78,13 @@ class SyncLogRepository(BaseRepository):
         return await self.session.scalar(
             select(SyncLog).where(SyncLog.id == sync_log_id)
         )
+
+    async def record(self, **values: Any) -> None:
+        """Insert one synchronization run row into the current transaction.
+
+        The caller owns commit and rollback. A successful run can therefore
+        commit its data and log atomically, while a failed run can insert its
+        failure log only after the synchronization transaction has been rolled
+        back.
+        """
+        await self.session.execute(insert(SyncLog).values(**values))
