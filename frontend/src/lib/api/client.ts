@@ -1,5 +1,10 @@
 import axios, { AxiosError, type AxiosRequestConfig } from "axios";
-import { API_BASE_URL, API_ORIGIN } from "@/lib/config";
+import {
+  AI_PROXY_PATH,
+  AI_REQUEST_TIMEOUT_MS,
+  API_BASE_URL,
+  API_ORIGIN,
+} from "@/lib/config";
 
 export class ApiError extends Error {
   status: number | null;
@@ -77,6 +82,60 @@ export async function apiGetRoot<T>(path: string, config?: AxiosRequestConfig): 
 export async function localPost<T>(path: string): Promise<T> {
   try {
     const res = await axios.post<T>(path, undefined, { timeout: 15 * 60_000 });
+    return res.data;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/**
+ * AI requests go through our own `/api/ai` route handler, which attaches the
+ * server-only X-Sync-API-Key. `signal` lets callers cancel a long generation.
+ * The timeout is longer than the proxy's 60-second upstream deadline.
+ */
+const aiHttp = axios.create({
+  baseURL: AI_PROXY_PATH,
+  timeout: AI_REQUEST_TIMEOUT_MS,
+  headers: { Accept: "application/json", "Content-Type": "application/json" },
+  paramsSerializer: { indexes: null },
+});
+
+/** Local GET through the AI proxy. Supports an AbortSignal via `config`. */
+export async function localGet<T>(
+  path: string,
+  params?: object,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  try {
+    const res = await aiHttp.get<T>(path, { ...config, params: cleanParams(params) });
+    return res.data;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/** Local JSON POST through the AI proxy. Supports an AbortSignal via `config`. */
+export async function localPostJson<T>(
+  path: string,
+  body?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  try {
+    const res = await aiHttp.post<T>(path, body, config);
+    return res.data;
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+/** Local JSON PATCH through the AI proxy. Supports an AbortSignal via `config`. */
+export async function localPatchJson<T>(
+  path: string,
+  body?: unknown,
+  config?: AxiosRequestConfig,
+): Promise<T> {
+  try {
+    const res = await aiHttp.patch<T>(path, body, config);
     return res.data;
   } catch (err) {
     throw toApiError(err);

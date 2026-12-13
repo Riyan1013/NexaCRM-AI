@@ -15,3 +15,16 @@ export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
 /** Header the browser sends to our own Next.js sync proxy (never to FastAPI). */
 export const SYNC_PROXY_PATH = "/api/sync";
+
+/**
+ * Same-origin prefix of our own Next.js AI proxy (never FastAPI directly).
+ * The route handler attaches the server-only X-Sync-API-Key; the browser
+ * never sees it. See src/app/api/ai/[...path]/route.ts.
+ */
+export const AI_PROXY_PATH = "/api/ai";
+
+/**
+ * Frontend timeout for AI requests. The proxy allows the backend 60 seconds
+ * (insight/draft generation), so the client waits slightly longer.
+ */
+export const AI_REQUEST_TIMEOUT_MS = 65_000;

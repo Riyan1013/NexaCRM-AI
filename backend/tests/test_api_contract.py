@@ -1,22 +1,23 @@
 """Cross-cutting API contract tests for the integrated application.
 
-These tests verify properties that span all five routers: the exact set
-of registered API paths, GET-only resource and POST-only sync exposure,
-unique operation IDs, OpenAPI tag documentation, pagination envelope
-math, Decimal JSON serialization, internal-field and secret exclusion,
-and the survival of the root and health endpoints after router
-integration.
+These tests verify properties that span all seven routers: the exact set
+of registered API paths, GET/POST/PATCH method exposure, unique operation
+IDs, OpenAPI tag documentation, pagination envelope math, Decimal JSON
+serialization, internal-field and secret exclusion, and the survival of
+the root and health endpoints after router integration.
 
-All five repository classes are patched at their router import sites,
+All repository classes are patched at their router import sites,
 so the full application is exercised without a database, WooCommerce,
-or Gemini access.
+or Gemini access. The AI endpoints reuse the sync operator key, so
+their positive-path checks run against an app whose key is configured
+explicitly (never ``backend/.env``).
 """
 
 from __future__ import annotations
 
 import unittest
 from collections.abc import AsyncIterator, Iterator
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -34,6 +35,26 @@ from app.database.analytics_views import (
 from app.database.models import Customer, Order, OrderItem, Product, SyncLog
 from app.database.session import get_db
 from app.main import APP_VERSION, create_app
+from app.schemas.ai_communications import (
+    CommunicationDraftCreationOut,
+    CommunicationDraftOut,
+    CommunicationOpenDraftOut,
+    CommunicationOptionOut,
+    CommunicationOptionsOut,
+)
+from app.schemas.ai_insights import (
+    CustomerInsightOut,
+    InsightFactUsedOut,
+    InsightObservationOut,
+    InsightRecommendedActionOut,
+)
+from app.schemas.ai_segments import (
+    CustomerProfileOut,
+    CustomerSegmentOut,
+    CustomerSegmentPage,
+    SegmentSummaryOut,
+)
+from app.schemas.ai_status import AIStatusOut
 from app.schemas.analytics import (
     CustomerMetricsOut,
     DailySalesOut,
@@ -46,10 +67,21 @@ from app.schemas.orders import OrderDetail, OrderItemOut, OrderSummary
 from app.schemas.pagination import Page
 from app.schemas.products import ProductDetail, ProductSummary
 from app.schemas.sync_logs import SyncLogOut
+from app.repositories.ai_metrics import CustomerMetricRow
 
 PREFIX = "/api/v1"
 
-# The complete read-only surface this increment is required to expose.
+DRAFT_CREATION_PATH = f"{PREFIX}/ai/communications/drafts"
+COMMUNICATIONS_PATH = f"{PREFIX}/ai/communications"
+COMMUNICATION_DETAIL_PATH = (
+    f"{PREFIX}/ai/communications/{{communication_id}}"
+)
+COMMUNICATION_TRANSITION_PATH = (
+    f"{PREFIX}/ai/communications/{{communication_id}}/transition"
+)
+INSIGHT_PATH = f"{PREFIX}/ai/customers/{{customer_id}}/insight"
+
+# The complete API surface this increment is required to expose.
 EXPECTED_API_PATHS = {
     f"{PREFIX}/customers",
     f"{PREFIX}/customers/{{customer_id}}",
@@ -67,6 +99,16 @@ EXPECTED_API_PATHS = {
     f"{PREFIX}/sync/products",
     f"{PREFIX}/sync/customers",
     f"{PREFIX}/sync/orders",
+    f"{PREFIX}/ai/segments/customers",
+    f"{PREFIX}/ai/customers/{{customer_id}}/profile",
+    f"{PREFIX}/ai/customers/{{customer_id}}/communication-options",
+    INSIGHT_PATH,
+    DRAFT_CREATION_PATH,
+    COMMUNICATIONS_PATH,
+    COMMUNICATION_DETAIL_PATH,
+    COMMUNICATION_TRANSITION_PATH,
+    f"{PREFIX}/ai/segments/summary",
+    f"{PREFIX}/ai/status",
 }
 
 SYNC_API_PATHS = {
@@ -75,9 +117,32 @@ SYNC_API_PATHS = {
     f"{PREFIX}/sync/orders",
 }
 
+# Every POST path in the current surface: the three sync runs, M6 draft
+# creation, the M7 transition endpoint and the M8 insight endpoint. The M7
+# detail path is GET+PATCH.
+POST_API_PATHS = SYNC_API_PATHS | {
+    DRAFT_CREATION_PATH,
+    COMMUNICATION_TRANSITION_PATH,
+    INSIGHT_PATH,
+}
+PATCH_API_PATHS = {COMMUNICATION_DETAIL_PATH}
+
+AI_API_PATHS = {
+    f"{PREFIX}/ai/segments/customers",
+    f"{PREFIX}/ai/customers/{{customer_id}}/profile",
+    f"{PREFIX}/ai/customers/{{customer_id}}/communication-options",
+    INSIGHT_PATH,
+    DRAFT_CREATION_PATH,
+    COMMUNICATIONS_PATH,
+    COMMUNICATION_DETAIL_PATH,
+    COMMUNICATION_TRANSITION_PATH,
+    f"{PREFIX}/ai/segments/summary",
+    f"{PREFIX}/ai/status",
+}
+
 META_PATHS = {"/", "/health", "/health/ready"}
 
-RESOURCE_TAGS = {"Customers", "Orders", "Products", "Analytics", "Sync Logs"}
+RESOURCE_TAGS = {"Customers", "Orders", "Products", "Analytics", "Sync Logs", "AI"}
 
 # Fields that must never appear in an API response even though the rows
 # behind them carry the values (raw payload, generated columns, reviewer
@@ -110,11 +175,32 @@ RESPONSE_SCHEMAS = (
     ProductSalesOut,
     GuestLinkCandidateOut,
     SyncLogOut,
+    CustomerSegmentOut,
+    CustomerProfileOut,
+    CustomerSegmentPage,
+    SegmentSummaryOut,
+    CommunicationOptionOut,
+    CommunicationOpenDraftOut,
+    CommunicationOptionsOut,
+    CommunicationDraftCreationOut,
+    CommunicationDraftOut,
+    CustomerInsightOut,
+    InsightFactUsedOut,
+    InsightObservationOut,
+    InsightRecommendedActionOut,
+    AIStatusOut,
 )
 
 
-def make_test_settings(api_v1_prefix: str = "/api/v1") -> Settings:
-    """Isolated settings; ``_env_file=None`` keeps ``backend/.env`` unread."""
+def make_test_settings(
+    api_v1_prefix: str = "/api/v1",
+    nexacrm_sync_api_key: str | None = None,
+) -> Settings:
+    """Isolated settings; ``_env_file=None`` keeps ``backend/.env`` unread.
+
+    The sync operator key stays unset by default (the unconfigured-key
+    guard must fail closed with 503); positive AI-path tests opt in.
+    """
     return Settings(
         _env_file=None,
         app_name="NexaCRM AI Test",
@@ -123,6 +209,7 @@ def make_test_settings(api_v1_prefix: str = "/api/v1") -> Settings:
         cors_origins=["http://localhost:3000"],
         api_v1_prefix=api_v1_prefix,
         database_url="postgresql://nexa:unit-test-marker@db.example.test/nexacrm",
+        nexacrm_sync_api_key=nexacrm_sync_api_key,
     )
 
 
@@ -341,6 +428,37 @@ def make_sync_log_row() -> SyncLog:
     )
 
 
+#: Header carrying the operator key shared by the sync and AI routers.
+SYNC_API_KEY_HEADER = "X-Sync-API-Key"
+
+
+def make_ai_metric_row(
+    customer_id: UUID | None = None,
+    *,
+    currency: str = "USD",
+) -> CustomerMetricRow:
+    """Transient ``v_customer_metrics`` row for the AI cohort loader.
+
+    Order timestamps are timezone-aware, as the ``DateTime(timezone=True)``
+    view columns deliver them.
+    """
+    return CustomerMetricRow(
+        customer_id=customer_id or uuid4(),
+        customer_type="registered",
+        currency=currency,
+        sales_order_count=3,
+        gross_sales=Decimal("159.9700"),
+        refunded_amount=Decimal("10.0000"),
+        net_revenue=Decimal("149.9700"),
+        fully_refunded_order_count=0,
+        partially_refunded_order_count=1,
+        avg_net_order_value=Decimal("49.9900"),
+        first_order_at=datetime(2025, 11, 2, 14, 5, 0, tzinfo=timezone.utc),
+        last_order_at=datetime(2026, 1, 10, 9, 0, 0, tzinfo=timezone.utc),
+        cancelled_order_count=0,
+    )
+
+
 def iter_json_keys(node: Any) -> Iterator[str]:
     """Yield every object key anywhere inside a decoded JSON payload."""
     if isinstance(node, dict):
@@ -385,6 +503,32 @@ class ApiContractTestCase(unittest.TestCase):
             patch("app.api.v1.sync_logs.SyncLogRepository", autospec=True),
         )
 
+        # AI router repositories, patched at their own import sites.
+        self.ai_repo_cls = self.enterContext(
+            patch("app.api.v1.ai.AIMetricsRepository", autospec=True),
+        )
+        self.ai_customer_repo_cls = self.enterContext(
+            patch("app.api.v1.ai.CustomerRepository", autospec=True),
+        )
+        self.ai_analytics_repo_cls = self.enterContext(
+            patch("app.api.v1.ai.AnalyticsRepository", autospec=True),
+        )
+        self.ai_sync_log_repo_cls = self.enterContext(
+            patch("app.api.v1.ai.SyncLogRepository", autospec=True),
+        )
+
+        self.ai_repo = self.ai_repo_cls.return_value
+        self.ai_repo.load_customer_metric_rows = AsyncMock(return_value=[])
+        self.ai_repo.resolve_primary_currency = AsyncMock(return_value=None)
+        self.ai_customer_repo = self.ai_customer_repo_cls.return_value
+        self.ai_customer_repo.get = AsyncMock(return_value=None)
+        self.ai_analytics_repo = self.ai_analytics_repo_cls.return_value
+        self.ai_analytics_repo.list_guest_link_candidates = AsyncMock(
+            return_value=([], 0),
+        )
+        self.ai_sync_log_repo = self.ai_sync_log_repo_cls.return_value
+        self.ai_sync_log_repo.list = AsyncMock(return_value=([], 0))
+
         self.customer_repo = self.customer_repo_cls.return_value
         self.customer_repo.list = AsyncMock(return_value=([], 0))
         self.customer_repo.get = AsyncMock(return_value=None)
@@ -424,11 +568,35 @@ class RouteSurfaceTests(ApiContractTestCase):
             if path.startswith(f"{PREFIX}/")
         }
 
-    def test_all_16_api_paths_are_registered(self) -> None:
+    def ai_operations(self) -> list[tuple[str, str]]:
+        """Every AI path with the HTTP method(s) it actually exposes."""
+        operations: list[tuple[str, str]] = []
+        for path in sorted(AI_API_PATHS):
+            if path in (
+                DRAFT_CREATION_PATH,
+                COMMUNICATION_TRANSITION_PATH,
+                INSIGHT_PATH,
+            ):
+                operations.append(("post", path))
+            elif path == COMMUNICATION_DETAIL_PATH:
+                operations.append(("get", path))
+                operations.append(("patch", path))
+            else:
+                operations.append(("get", path))
+        return operations
+
+    def concrete_ai_path(self, path: str) -> str:
+        detail_id = UUID("00000000-0000-4000-8000-000000000401")
+        return path.format(
+            customer_id=detail_id,
+            communication_id=detail_id,
+        )
+
+    def test_all_26_api_paths_are_registered(self) -> None:
         paths = self.api_paths()
 
         self.assertEqual(set(paths), EXPECTED_API_PATHS)
-        self.assertEqual(len(paths), 16)
+        self.assertEqual(len(paths), 26)
 
     def test_meta_routes_survive_integration(self) -> None:
         document = self.client.get("/openapi.json").json()
@@ -440,43 +608,52 @@ class RouteSurfaceTests(ApiContractTestCase):
         self.assertEqual(meta_paths, META_PATHS)
         self.assertEqual(len(meta_paths), 3)
 
-    def test_resource_routes_are_get_only_and_sync_routes_are_post_only(self) -> None:
+    def test_resource_routes_expose_only_expected_methods(self) -> None:
         paths = self.api_paths()
 
         for path, methods in paths.items():
             with self.subTest(path=path):
-                expected = {"post"} if path in SYNC_API_PATHS else {"get"}
+                expected = (
+                    {"post"} if path in POST_API_PATHS else {"get"}
+                )
+                if path in PATCH_API_PATHS:
+                    expected.add("patch")
                 self.assertEqual(methods, expected)
 
     def test_openapi_exposes_only_expected_http_methods(self) -> None:
         paths = self.api_paths()
 
         self.assertEqual(
-            {path for path, methods in paths.items() if methods == {"post"}},
-            SYNC_API_PATHS,
+            {path for path, methods in paths.items() if "post" in methods},
+            POST_API_PATHS,
+        )
+        self.assertEqual(
+            {path for path, methods in paths.items() if "patch" in methods},
+            PATCH_API_PATHS,
         )
         self.assertEqual(
             {path for path, methods in paths.items() if methods == {"get"}},
-            EXPECTED_API_PATHS - SYNC_API_PATHS,
+            EXPECTED_API_PATHS - POST_API_PATHS - PATCH_API_PATHS,
         )
 
-    def test_read_only_api_paths_reject_post_requests(self) -> None:
+    def test_non_post_api_paths_reject_post_requests(self) -> None:
         detail_id = UUID("00000000-0000-4000-8000-000000000401")
-        read_only_paths = EXPECTED_API_PATHS - SYNC_API_PATHS
+        non_post_paths = EXPECTED_API_PATHS - POST_API_PATHS
 
         concrete_paths = [
             path.format(
                 customer_id=detail_id,
+                communication_id=detail_id,
                 order_id=detail_id,
                 product_id=detail_id,
                 sync_log_id=detail_id,
             )
-            for path in read_only_paths
+            for path in non_post_paths
         ]
 
-        # All 13 read-only paths made concrete, and every placeholder
+        # All 20 non-POST paths made concrete, and every placeholder
         # was substituted.
-        self.assertEqual(len(concrete_paths), 13)
+        self.assertEqual(len(concrete_paths), 20)
         self.assertFalse(any("{" in path for path in concrete_paths))
 
         for path in concrete_paths:
@@ -484,11 +661,23 @@ class RouteSurfaceTests(ApiContractTestCase):
                 response = self.client.post(path)
                 self.assertEqual(response.status_code, 405)
 
+    def test_get_only_api_paths_reject_patch_requests(self) -> None:
+        response = self.client.patch(f"{PREFIX}/customers")
+        self.assertEqual(response.status_code, 405)
+
+        response = self.client.patch(f"{PREFIX}/orders")
+        self.assertEqual(response.status_code, 405)
+
     def test_sync_paths_reject_get_requests(self) -> None:
         for path in SYNC_API_PATHS:
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 405)
+
+    def test_transition_path_rejects_get_requests(self) -> None:
+        path = self.concrete_ai_path(COMMUNICATION_TRANSITION_PATH)
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 405)
 
     def test_sync_paths_require_the_api_key_before_database_access(self) -> None:
         for path in SYNC_API_PATHS:
@@ -496,6 +685,55 @@ class RouteSurfaceTests(ApiContractTestCase):
                 response = self.client.post(path)
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(self.db_session.execute.await_count, 0)
+
+    def test_ai_paths_require_the_api_key_before_database_access(self) -> None:
+        """The whole AI router is protected, GET endpoints included (D1).
+
+        With no operator key configured the guard fails closed with 503
+        before any repository is constructed or the session is used.
+        """
+        for method, path in self.ai_operations():
+            with self.subTest(method=method, path=path):
+                response = self.client.request(
+                    method.upper(),
+                    self.concrete_ai_path(path),
+                    json={},
+                )
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(self.db_session.execute.await_count, 0)
+                self.assertEqual(
+                    self.ai_repo.load_customer_metric_rows.await_count,
+                    0,
+                )
+
+    def test_ai_paths_reject_missing_or_invalid_api_key(self) -> None:
+        """Configured key plus a missing or wrong header gives 401."""
+        keyed_app = create_app(
+            make_test_settings(nexacrm_sync_api_key="contract-key"),
+        )
+
+        async def override_get_db() -> AsyncIterator[MagicMock]:
+            yield self.db_session
+
+        keyed_app.dependency_overrides[get_db] = override_get_db
+        keyed_client = TestClient(keyed_app)
+        self.addCleanup(keyed_client.close)
+
+        for method, path in self.ai_operations():
+            for headers in ({}, {SYNC_API_KEY_HEADER: "wrong-key"}):
+                with self.subTest(
+                    method=method,
+                    path=path,
+                    headers=headers,
+                ):
+                    response = keyed_client.request(
+                        method.upper(),
+                        self.concrete_ai_path(path),
+                        headers=headers,
+                        json={},
+                    )
+                    self.assertEqual(response.status_code, 401)
+                    self.assertEqual(self.db_session.execute.await_count, 0)
 
     def test_api_prefix_comes_from_settings(self) -> None:
         """The prefix must not be hardcoded to /api/v1 in the app factory."""
@@ -529,8 +767,8 @@ class OpenApiContractTests(ApiContractTestCase):
         operation_ids = [op["operationId"] for op in operations]
 
         self.assertEqual(len(operation_ids), len(set(operation_ids)))
-        # 16 API operations plus 3 meta endpoints.
-        self.assertEqual(len(operation_ids), 19)
+        # 27 API operations plus 3 meta endpoints.
+        self.assertEqual(len(operation_ids), 30)
 
         api_operation_ids = [
             op["operationId"]
@@ -538,7 +776,7 @@ class OpenApiContractTests(ApiContractTestCase):
             if path.startswith(f"{PREFIX}/")
             for op in path_operations.values()
         ]
-        self.assertEqual(len(api_operation_ids), 16)
+        self.assertEqual(len(api_operation_ids), 27)
 
     def test_openapi_documents_all_resource_tags(self) -> None:
         document = self.client.get("/openapi.json").json()
@@ -707,6 +945,56 @@ class FieldExposureContractTests(ApiContractTestCase):
                 )
                 self.assertEqual(present, set())
 
+    def test_ai_responses_never_expose_internal_fields_or_pii(self) -> None:
+        """Hit the AI endpoints with the key configured and data present.
+
+        The engine rows themselves carry no PII, but the response is
+        checked the same way as every other endpoint, plus the explicit
+        email/phone ban of the AI contract (D11).
+        """
+        keyed_app = create_app(
+            make_test_settings(nexacrm_sync_api_key="contract-key"),
+        )
+
+        async def override_get_db() -> AsyncIterator[MagicMock]:
+            yield self.db_session
+
+        keyed_app.dependency_overrides[get_db] = override_get_db
+        keyed_client = TestClient(keyed_app)
+        self.addCleanup(keyed_client.close)
+
+        segment_row = make_ai_metric_row()
+        self.ai_repo.load_customer_metric_rows = AsyncMock(
+            return_value=[segment_row],
+        )
+        self.ai_repo.resolve_primary_currency = AsyncMock(return_value="USD")
+        self.ai_customer_repo.get = AsyncMock(return_value=make_customer_row())
+        self.ai_sync_log_repo.list = AsyncMock(
+            return_value=([make_sync_log_row()], 1),
+        )
+
+        headers = {SYNC_API_KEY_HEADER: "contract-key"}
+        requests = (
+            f"{PREFIX}/ai/segments/customers",
+            f"{PREFIX}/ai/segments/summary",
+            f"{PREFIX}/ai/customers/{segment_row.customer_id}/profile",
+        )
+
+        for url in requests:
+            with self.subTest(url=url):
+                response = keyed_client.get(url, headers=headers)
+
+                self.assertEqual(response.status_code, 200, response.text)
+                present = FORBIDDEN_RESPONSE_KEYS & set(
+                    iter_json_keys(response.json()),
+                )
+                self.assertEqual(present, set())
+                # No email addresses or phone numbers anywhere in the payload.
+                self.assertNotIn("@", response.text)
+                for key in iter_json_keys(response.json()):
+                    self.assertNotIn("phone", key)
+                    self.assertNotIn("email", key.replace("email_opt_out", ""))
+
     def test_responses_do_not_expose_credentials(self) -> None:
         """Secrets loaded into settings must never surface in responses."""
         secret_settings = Settings(
@@ -722,6 +1010,7 @@ class FieldExposureContractTests(ApiContractTestCase):
             woocommerce_store_url="https://store-unit-test.example",
             woocommerce_consumer_key="woo-key-unit-test-secret",
             woocommerce_consumer_secret="woo-secret-unit-test-secret",
+            nexacrm_sync_api_key="sync-unit-test-secret",
         )
         app = create_app(secret_settings)
 
@@ -738,6 +1027,7 @@ class FieldExposureContractTests(ApiContractTestCase):
             "woo-key-unit-test-secret",
             "woo-secret-unit-test-secret",
             "store-unit-test.example",
+            "sync-unit-test-secret",
         )
         urls = (
             "/",
@@ -746,13 +1036,20 @@ class FieldExposureContractTests(ApiContractTestCase):
             "/openapi.json",
             f"{PREFIX}/customers",
             f"{PREFIX}/orders/{UUID('00000000-0000-4000-8000-000000000302')}",
+            f"{PREFIX}/ai/segments/summary",
+            f"{PREFIX}/ai/status",
         )
 
         for url in urls:
             with self.subTest(url=url):
-                response = client.get(url)
+                response = client.get(
+                    url,
+                    headers={SYNC_API_KEY_HEADER: "sync-unit-test-secret"},
+                )
 
-                self.assertIn(response.status_code, (200, 404))
+                # ``/ai/status`` fails closed here because AI is not enabled
+                # in these settings; the 503 body must stay secret-free too.
+                self.assertIn(response.status_code, (200, 404, 503))
                 for marker in markers:
                     self.assertNotIn(marker, response.text)
 

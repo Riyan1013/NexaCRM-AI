@@ -6,31 +6,36 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1 import (
+    ai_router,
     analytics_router,
     customers_router,
     orders_router,
     products_router,
-    sync_logs_router,
     sync_router,
+    sync_logs_router,
 )
 from app.core.config import Settings, get_settings
 from app.database.session import create_engine, create_session_factory, get_db
 from app.schemas.health import HealthResponse, ReadinessResponse, RootResponse
+from app.services.ai.errors import AIError
+from app.services.ai.gemini_client import close_gemini_client
 
 APP_VERSION = "0.1.0"
 API_DESCRIPTION = (
     "AI-powered Customer Relationship Management and Intelligence Platform. "
     "This backend currently exposes application metadata, health checks, "
-    "database readiness, read-only CRM data endpoints, and WooCommerce "
-    "synchronization endpoints protected by a temporary API key; the Gemini "
-    "integrations are not enabled yet."
+    "database readiness, read-only CRM data endpoints, WooCommerce "
+    "synchronization triggers protected by the sync API key, the "
+    "deterministic Phase 1 AI customer-intelligence segments, and the "
+    "Phase 2 AI service status. Gemini is never called unless "
+    "AI_ENABLED=true and a provider key is configured."
 )
 TAGS_METADATA = [
     {
@@ -62,16 +67,25 @@ TAGS_METADATA = [
         ),
     },
     {
-        "name": "Sync",
-        "description": (
-            "Run WooCommerce synchronization (products, customers, orders) on "
-            "demand. Requires the temporary X-Sync-API-Key header."
-        ),
-    },
-    {
         "name": "Sync Logs",
         "description": (
             "Read-only WooCommerce synchronization run history."
+        ),
+    },
+    {
+        "name": "Sync",
+        "description": (
+            "WooCommerce synchronization triggers, protected by the "
+            "X-Sync-API-Key operator key."
+        ),
+    },
+    {
+        "name": "AI",
+        "description": (
+            "AI customer intelligence: deterministic Phase 1 segments, "
+            "profiles and summaries, plus the Phase 2 Gemini service "
+            "status. All AI routes are protected by the X-Sync-API-Key "
+            "operator key."
         ),
     },
 ]
@@ -83,8 +97,9 @@ API_V1_ROUTERS: tuple[APIRouter, ...] = (
     orders_router,
     products_router,
     analytics_router,
-    sync_router,
     sync_logs_router,
+    sync_router,
+    ai_router,
 )
 
 logger = logging.getLogger(__name__)
@@ -107,9 +122,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            await engine.dispose()
-            application.state.db_engine = None
-            application.state.db_session_factory = None
+            # The Gemini client is created lazily on first use; close it if it
+            # exists, but always dispose the database engine.
+            try:
+                await close_gemini_client(application)
+            finally:
+                await engine.dispose()
+                application.state.db_engine = None
+                application.state.db_session_factory = None
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -119,11 +139,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_tags=TAGS_METADATA,
         lifespan=lifespan,
     )
-
-    # Expose the resolved settings to dependencies that need them per request
-    # (the sync API-key check and WooCommerce client). Set at construction, not
-    # in the lifespan, so it is also available when the lifespan does not run.
+    # Request-scoped dependencies (the sync operator-key guard, reused by
+    # the AI router) read the application settings from here.
     application.state.settings = resolved_settings
+
+    @application.exception_handler(AIError)
+    async def ai_error_handler(
+        request: Request,
+        exc: AIError,
+    ) -> JSONResponse:
+        """Serialise AI errors with safe fixed text and an error code.
+
+        Phase 1 endpoints keep their existing plain ``HTTPException``
+        behaviour; only the new Phase 2 AI exception hierarchy uses this
+        handler.
+        """
+        headers: dict[str, str] = {}
+        retry_after = getattr(exc, "retry_after_seconds", None)
+        if retry_after:
+            headers["Retry-After"] = str(retry_after)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": exc.message,
+                "error_code": exc.error_code,
+            },
+            headers=headers or None,
+        )
 
     if resolved_settings.cors_origins:
         application.add_middleware(

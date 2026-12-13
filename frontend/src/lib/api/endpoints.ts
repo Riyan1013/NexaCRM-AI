@@ -1,4 +1,5 @@
 import { apiGet, apiGetRoot, localPost } from "./client";
+import { ai } from "./ai-endpoints";
 import { SYNC_PROXY_PATH } from "@/lib/config";
 import type {
   CustomerDetail,
@@ -65,4 +66,6 @@ export const api = {
       return (await res.json()) as { configured: boolean };
     },
   },
+  /** Phase 3 AI calls; all go through the server-side `/api/ai` proxy. */
+  ai,
 };

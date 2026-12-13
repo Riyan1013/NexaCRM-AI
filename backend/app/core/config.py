@@ -12,8 +12,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
+from uuid import UUID
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator
+from pydantic import (
+    Field,
+    HttpUrl,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -21,6 +28,12 @@ ENV_FILE = BACKEND_DIR / ".env"
 
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000",)
 DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/nexacrm"
+
+#: Gemini model defaults. The implementation plan treats these as
+#: configuration defaults only: neither model should be described as
+#: available until it has been verified with the real API key.
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 # Dedicated disposable database for the local PostgreSQL integration
 # tests. The integration suite truncates tables in it, so the name is fixed
@@ -71,6 +84,22 @@ class Settings(BaseSettings):
 
     # Secrets use SecretStr so accidental logging does not reveal their values.
     gemini_api_key: SecretStr | None = None
+
+    # Phase 2 Gemini integration settings. AI is disabled unless explicitly
+    # enabled; the key alone is never sufficient to turn it on.
+    ai_enabled: bool = False
+    gemini_model: str = DEFAULT_GEMINI_MODEL
+    gemini_fallback_model: str = DEFAULT_GEMINI_FALLBACK_MODEL
+    gemini_timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
+    gemini_max_retries: int = Field(default=2, ge=0, le=10)
+    gemini_max_output_tokens: int = Field(default=2048, ge=1, le=65536)
+    ai_max_concurrency: int = Field(default=2, ge=1, le=20)
+    # Provider API attempts per UTC day, including retries and fallback
+    # attempts. The counter is process-local and resets on restart.
+    ai_daily_call_budget: int = Field(default=100, ge=0)
+    ai_reviewer_id: UUID | None = None
+    ai_primary_currency: str | None = None
+
     woocommerce_store_url: HttpUrl | None = None
     woocommerce_consumer_key: SecretStr | None = None
     woocommerce_consumer_secret: SecretStr | None = None
@@ -83,6 +112,8 @@ class Settings(BaseSettings):
         "woocommerce_consumer_secret",
         "woocommerce_store_url",
         "nexacrm_sync_api_key",
+        "ai_primary_currency",
+        "ai_reviewer_id",
         mode="before",
     )
     @classmethod
@@ -92,6 +123,26 @@ class Settings(BaseSettings):
             return None
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("gemini_model", "gemini_fallback_model", mode="before")
+    @classmethod
+    def normalize_blank_model_names(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        """Treat a blank model name as the documented default."""
+        default = (
+            DEFAULT_GEMINI_MODEL
+            if info.field_name == "gemini_model"
+            else DEFAULT_GEMINI_FALLBACK_MODEL
+        )
+        if value is None:
+            return default
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or default
         return value
 
     @field_validator("api_v1_prefix")
